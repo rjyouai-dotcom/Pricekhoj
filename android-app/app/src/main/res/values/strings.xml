@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">PriceKhoj</string>
+    <string name="accessibility_description">With your consent, PriceKhoj reads visible product text in supported shopping apps to compare prices. It does not read passwords or submit orders.</string>
+</resources>
