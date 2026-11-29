@@ -1,19 +1,22 @@
+
+
 import express from "express";
 import dotenv from "dotenv";
 
 dotenv.config();
+
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "20kb" }));
 app.use(express.static("public"));
 
 const API_BASE = "https://api.quickcommerceapi.com";
 const API_KEY = process.env.QUICKCOMMERCE_API_KEY;
 const PORT = process.env.PORT || 3000;
 
-// API names as documented by QuickCommerceAPI.
-// Amazon is intentionally not included in ETA verification: its docs say ETA is unavailable for Amazon.
-const ETA_PLATFORMS = ["BlinkIt", "Zepto", "Swiggy", "BigBasket"];
-const SEARCH_NAME = {
+const CORE_PLATFORMS = ["BlinkIt", "Zepto", "Swiggy", "BigBasket"];
+const PINCODE_PLATFORMS = ["JioMart", "Minutes"];
+
+const PLATFORM_NAMES = {
   BlinkIt: "Blinkit",
   Zepto: "Zepto",
   Swiggy: "Instamart",
@@ -22,112 +25,259 @@ const SEARCH_NAME = {
   Minutes: "Flipkart Minutes"
 };
 
-async function qcGet(path, params) {
-  if (!API_KEY) {
-    const err = new Error("Server API key is not configured. Add QUICKCOMMERCE_API_KEY to .env.");
-    err.status = 503;
-    throw err;
-  }
-  const url = new URL(API_BASE + path);
-  Object.entries(params).forEach(([k,v]) => {
-    if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
-  });
-  const res = await fetch(url, { headers: { "X-API-Key": API_KEY } });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.status === "error") {
-    const err = new Error(data.message || data.error || `QuickCommerce API returned ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
-  return data;
+function validPincode(value) {
+  return /^[1-9][0-9]{5}$/.test(String(value || "").trim());
 }
 
-app.get("/api/health", (_req,res) => res.json({
-  ok: true,
-  keyConfigured: Boolean(API_KEY),
-  message: API_KEY ? "Backend ready" : "Add API key in server .env"
-}));
+function validCoordinates(lat, lon) {
+  const latitude = Number(lat);
+  const longitude = Number(lon);
 
-// Step 1: ask QuickCommerceAPI which delivery services are open at this GPS point.
-app.post("/api/availability", async (req,res) => {
-  try {
-    const { lat, lon, pincode } = req.body || {};
-    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) {
-      return res.status(400).json({ error: "Valid GPS latitude and longitude are required." });
+  return (
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  );
+}
+
+async function qcGet(path, params) {
+  if (!API_KEY) {
+    const error = new Error(
+      "API key missing. Configure QUICKCOMMERCE_API_KEY in your hosting environment."
+    );
+    error.status = 503;
+    throw error;
+  }
+
+  const url = new URL(API_BASE + path);
+
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") {
+      url.searchParams.set(key, String(value));
     }
-    const data = await qcGet("/v1/groupeta", {
-      lat, lon, platforms: ETA_PLATFORMS.join(","), pincode
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+
+  try {
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        "X-API-Key": API_KEY,
+        "Accept": "application/json"
+      },
+      signal: controller.signal
     });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok || data.status === "error") {
+      const error = new Error(
+        data.message ||
+        data.error ||
+        `QuickCommerce API returned ${response.status}`
+      );
+
+      error.status = response.status;
+      throw error;
+    }
+
+    return data;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      const timeoutError = new Error("QuickCommerce API request timed out. Please try again.");
+      timeoutError.status = 504;
+      throw timeoutError;
+    }
+
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function getPlatforms(pincode) {
+  return validPincode(pincode)
+    ? [...CORE_PLATFORMS, ...PINCODE_PLATFORMS]
+    : [...CORE_PLATFORMS];
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    keyConfigured: Boolean(API_KEY),
+    message: API_KEY ? "PriceKhoj backend ready" : "API key is not configured"
+  });
+});
+
+// Check delivery availability at the user's GPS location.
+app.post("/api/availability", async (req, res) => {
+  try {
+    const { lat, lon } = req.body || {};
+    const pincode = String(req.body?.pincode || "").trim();
+
+    if (!validCoordinates(lat, lon)) {
+      return res.status(400).json({
+        error: "Valid GPS latitude and longitude are required."
+      });
+    }
+
+    if (pincode && !validPincode(pincode)) {
+      return res.status(400).json({
+        error: "Please enter a valid 6-digit Indian PIN code."
+      });
+    }
+
+    const platforms = getPlatforms(pincode);
+
+    const data = await qcGet("/v1/groupeta", {
+      lat,
+      lon,
+      platforms: platforms.join(","),
+      pincode: pincode || undefined
+    });
+
     const results = data?.data?.results || [];
+
     const available = results
-      .filter(x => x.open === true)
-      .map(x => ({
-        apiName: x.platform,
-        name: SEARCH_NAME[x.platform] || x.platform,
-        eta: x.eta || null,
-        storeId: x.store_id || null,
+      .filter(item => item.open === true)
+      .map(item => ({
+        apiName: item.platform,
+        name: PLATFORM_NAMES[item.platform] || item.platform,
+        eta: item.eta || null,
+        storeId: item.store_id || null,
         open: true
       }));
+
     res.json({
-      location: { lat: Number(lat), lon: Number(lon), pincode: pincode || null },
+      location: {
+        lat: Number(lat),
+        lon: Number(lon),
+        pincode: pincode || null
+      },
       available,
       failedPlatforms: data?.data?.failed_platforms || [],
-      checkedPlatforms: ETA_PLATFORMS.length,
+      checkedPlatforms: platforms.length,
+      checkedPlatformNames: platforms.map(
+        platform => PLATFORM_NAMES[platform] || platform
+      ),
       creditsRemaining: data.credits_remaining ?? null
     });
-  } catch (e) {
-    res.status(e.status || 502).json({ error: e.message });
+
+  } catch (error) {
+    console.error("Availability error:", error.message);
+
+    res.status(error.status || 502).json({
+      error: error.message || "Availability check failed."
+    });
   }
 });
 
-// Step 2: search only services confirmed open at the current GPS point.
-app.post("/api/search", async (req,res) => {
+// Search products only on platforms confirmed open at this location.
+app.post("/api/search", async (req, res) => {
   try {
-    const { q, lat, lon, pincode, platforms } = req.body || {};
-    if (!q || !String(q).trim()) return res.status(400).json({ error: "Enter a product to search." });
-    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) {
-      return res.status(400).json({ error: "GPS location is required." });
+    const { q, lat, lon, platforms } = req.body || {};
+    const pincode = String(req.body?.pincode || "").trim();
+
+    if (!q || !String(q).trim()) {
+      return res.status(400).json({
+        error: "Please enter a product name."
+      });
     }
-    const allowed = (Array.isArray(platforms) ? platforms : [])
-      .map(p => ETA_PLATFORMS.includes(p) ? p : null).filter(Boolean);
-    if (!allowed.length) return res.status(400).json({ error: "No verified available quick-commerce platforms for this location." });
+
+    if (!validCoordinates(lat, lon)) {
+      return res.status(400).json({
+        error: "Valid GPS location is required."
+      });
+    }
+
+    if (pincode && !validPincode(pincode)) {
+      return res.status(400).json({
+        error: "Please enter a valid 6-digit PIN code."
+      });
+    }
+
+    const allowedPlatforms = getPlatforms(pincode);
+
+    const selectedPlatforms = (
+      Array.isArray(platforms) ? platforms : []
+    ).filter(platform => allowedPlatforms.includes(platform));
+
+    if (!selectedPlatforms.length) {
+      return res.status(400).json({
+        error: "No verified available platforms. Please check your location again."
+      });
+    }
 
     const data = await qcGet("/v1/groupsearch", {
-      q: String(q).trim(), lat, lon, platforms: allowed.join(","), pincode
+      q: String(q).trim(),
+      lat,
+      lon,
+      platforms: selectedPlatforms.join(","),
+      pincode: pincode || undefined
     });
+
     const results = data?.data?.results || {};
     const products = [];
+
     for (const [platform, items] of Object.entries(results)) {
-      for (const item of (Array.isArray(items) ? items : [])) {
+      if (!selectedPlatforms.includes(platform)) continue;
+
+      if (!Array.isArray(items)) continue;
+
+      for (const item of items) {
         if (item.available === false) continue;
+
+        const rawPrice = item.offer_price ?? item.price ?? item.mrp;
+        const price = Number(rawPrice);
+
+        if (!Number.isFinite(price) || price <= 0) continue;
+
+        const image = Array.isArray(item.images)
+          ? item.images[0]
+          : null;
+
         products.push({
-          platform: SEARCH_NAME[platform] || platform,
+          platform: PLATFORM_NAMES[platform] || platform,
           apiPlatform: platform,
-          name: item.name,
+          name: item.name || "Product",
           brand: item.brand || "",
           quantity: item.quantity || "",
-          price: Number(item.offer_price ?? item.price ?? item.mrp ?? 0),
-          mrp: Number(item.mrp ?? 0),
-          available: item.available !== false,
+          price,
+          mrp: Number(item.mrp) || 0,
+          available: true,
           eta: item.platform?.sla || null,
-          image: Array.isArray(item.images) ? item.images[0] : null,
+          image,
           deeplink: item.deeplink || null,
           itemId: item.id || item.item_id || null,
           currency: item.currency || "INR"
         });
       }
     }
-    products.sort((a,b) => a.price - b.price);
+
+    products.sort((a, b) => a.price - b.price);
+
     res.json({
-      query: q,
+      query: String(q).trim(),
       products,
       failedPlatforms: data?.data?.failed_platforms || [],
       creditsRemaining: data.credits_remaining ?? null,
-      note: "Prices are API results at the time of this request. Retailer checkout may add fees or apply account-specific offers."
+      note: "Prices are API results at the time of this request. Delivery and handling charges may differ at checkout."
     });
-  } catch (e) {
-    res.status(e.status || 502).json({ error: e.message });
+
+  } catch (error) {
+    console.error("Product search error:", error.message);
+
+    res.status(error.status || 502).json({
+      error: error.message || "Product search failed."
+    });
   }
 });
 
-app.listen(PORT, () => console.log(`PriceKhoj running on http://localhost:${PORT}`));
+app.listen(PORT, () => {
+  console.log(`PriceKhoj running on port ${PORT}`);
+});
