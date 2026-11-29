@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
         note.setPadding(0, 12, 0, 18);
         root.addView(note);
 
-        server = field(root, "PriceKhoj server URL (https://…)", "https://YOUR-PRICEKHOJ-SERVER");
+        server = field(root, "PriceKhoj server URL (https://…)", "https://pricekhoj.onrender.com");
         pincode = field(root, "6-digit PIN code", "600100");
         latitude = field(root, "GPS latitude", "");
         longitude = field(root, "GPS longitude", "");
