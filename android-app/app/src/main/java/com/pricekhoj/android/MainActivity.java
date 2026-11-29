@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         root.addView(warning);
 
         setContentView(root);
-        var prefs = getSharedPreferences("pricekhoj", MODE_PRIVATE);
+        android.content.SharedPreferences prefs = getSharedPreferences("pricekhoj", MODE_PRIVATE);
         server.setText(prefs.getString("server", ""));
         pincode.setText(prefs.getString("pincode", "600100"));
         latitude.setText(prefs.getString("lat", ""));
