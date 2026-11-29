@@ -143,7 +143,11 @@ public class ProductWatcherService extends AccessibilityService {
         }
         int code = c.getResponseCode();
         java.io.InputStream stream = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
-        byte[] bytes = stream.readAllBytes();
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int n;
+        while ((n = stream.read(chunk)) != -1) buffer.write(chunk, 0, n);
+        byte[] bytes = buffer.toByteArray();
         c.disconnect();
         if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
         return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
