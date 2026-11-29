@@ -4,6 +4,11 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
@@ -39,6 +44,10 @@ public class MainActivity extends Activity {
         pincode = field(root, "6-digit PIN code", "600100");
         latitude = field(root, "GPS latitude", "");
         longitude = field(root, "GPS longitude", "");
+
+        Button locate = button("Get my current GPS location");
+        root.addView(locate);
+        locate.setOnClickListener(v -> getLocation());
 
         Button save = button("Save settings");
         root.addView(save);
@@ -82,6 +91,36 @@ public class MainActivity extends Activity {
         pincode.setText(prefs.getString("pincode", "600100"));
         latitude.setText(prefs.getString("lat", ""));
         longitude.setText(prefs.getString("lon", ""));
+    }
+
+    private void getLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 41);
+            return;
+        }
+        try {
+            LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+            Location best = null;
+            for (String provider : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+                Location found = lm.getLastKnownLocation(provider);
+                if (found != null && (best == null || found.getTime() > best.getTime())) best = found;
+            }
+            if (best != null) {
+                latitude.setText(String.valueOf(best.getLatitude()));
+                longitude.setText(String.valueOf(best.getLongitude()));
+                Toast.makeText(this, "GPS location filled. Tap Save settings.", Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "No recent location yet. Turn on phone Location, open PriceKhoj website once, then try again.", Toast.LENGTH_LONG).show();
+            }
+        } catch (SecurityException e) {
+            Toast.makeText(this, "Please allow location permission.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 41 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) getLocation();
     }
 
     private EditText field(LinearLayout root, String hint, String value) {
