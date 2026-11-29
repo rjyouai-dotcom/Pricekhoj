@@ -12,7 +12,7 @@ const PORT = process.env.PORT || 3000;
 
 // API names as documented by QuickCommerceAPI.
 // Amazon is intentionally not included in ETA verification: its docs say ETA is unavailable for Amazon.
-const ETA_PLATFORMS = ["BlinkIt", "Zepto", "Swiggy", "BigBasket", "JioMart", "Minutes"];
+const ETA_PLATFORMS = ["BlinkIt", "Zepto", "Swiggy", "BigBasket"];
 const SEARCH_NAME = {
   BlinkIt: "Blinkit",
   Zepto: "Zepto",
