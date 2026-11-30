@@ -7,10 +7,8 @@ import android.os.Bundle;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.location.Location;
-import android.location.LocationListener;
 import android.location.LocationManager;
 import android.provider.Settings;
-import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -35,12 +33,12 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView note = new TextView(this);
-        note.setText("Set your PriceKhoj server and delivery location. Then grant the permissions below.");
+        note.setText("Set your PriceKhoj server and delivery location. Automatic comparison needs the two permissions below and your explicit consent.");
         note.setTextSize(14);
         note.setPadding(0, 12, 0, 18);
         root.addView(note);
 
-        server = field(root, "PriceKhoj server URL (https://…)", "https://pricekhoj.onrender.com");
+        server = field(root, "PriceKhoj server URL (HTTPS)", "https://pricekhoj.onrender.com");
         pincode = field(root, "6-digit PIN code", "600100");
         latitude = field(root, "GPS latitude", "");
         longitude = field(root, "GPS longitude", "");
@@ -53,13 +51,18 @@ public class MainActivity extends Activity {
         root.addView(save);
         save.setOnClickListener(v -> {
             String base = server.getText().toString().trim().replaceAll("/+$", "");
+            String pin = pincode.getText().toString().trim();
             if (!base.startsWith("https://")) {
                 Toast.makeText(this, "Please enter your HTTPS PriceKhoj server URL.", Toast.LENGTH_LONG).show();
                 return;
             }
+            if (!pin.matches("\\d{6}")) {
+                Toast.makeText(this, "Please enter a valid 6-digit PIN code.", Toast.LENGTH_LONG).show();
+                return;
+            }
             getSharedPreferences("pricekhoj", MODE_PRIVATE).edit()
                 .putString("server", base)
-                .putString("pincode", pincode.getText().toString().trim())
+                .putString("pincode", pin)
                 .putString("lat", latitude.getText().toString().trim())
                 .putString("lon", longitude.getText().toString().trim())
                 .apply();
@@ -74,12 +77,12 @@ public class MainActivity extends Activity {
             startActivity(i);
         });
 
-        Button accessibility = button("2. Enable PriceKhoj screen-text service");
+        Button accessibility = button("2. Enable PriceKhoj product detection");
         root.addView(accessibility);
         accessibility.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
         TextView warning = new TextView(this);
-        warning.setText("Privacy: Screen-text monitoring is optional. Enable it only after reviewing the Android disclosure. PriceKhoj should only inspect visible product information in supported shopping apps; it must not capture passwords, payment details or private messages.");
+        warning.setText("Privacy and consent: Automatic detection uses Android Accessibility permission to inspect visible, non-editable text in supported shopping apps. It skips password and editable input fields and does not take screenshots. Do not enable it if you are uncomfortable. PriceKhoj sends a detected product name and your saved delivery location to its comparison server.");
         warning.setTextSize(12);
         warning.setTextColor(0xFF52606D);
         warning.setPadding(0, 20, 0, 0);
@@ -87,7 +90,7 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         android.content.SharedPreferences prefs = getSharedPreferences("pricekhoj", MODE_PRIVATE);
-        server.setText(prefs.getString("server", ""));
+        server.setText(prefs.getString("server", "https://pricekhoj.onrender.com"));
         pincode.setText(prefs.getString("pincode", "600100"));
         latitude.setText(prefs.getString("lat", ""));
         longitude.setText(prefs.getString("lon", ""));
@@ -109,9 +112,9 @@ public class MainActivity extends Activity {
             if (best != null) {
                 latitude.setText(String.valueOf(best.getLatitude()));
                 longitude.setText(String.valueOf(best.getLongitude()));
-                Toast.makeText(this, "GPS location filled. Tap Save settings.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Location filled. Tap Save settings.", Toast.LENGTH_LONG).show();
             } else {
-                Toast.makeText(this, "No recent location yet. Turn on phone Location, open PriceKhoj website once, then try again.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "No recent location yet. Turn on phone Location and try again.", Toast.LENGTH_LONG).show();
             }
         } catch (SecurityException e) {
             Toast.makeText(this, "Please allow location permission.", Toast.LENGTH_LONG).show();
@@ -120,7 +123,12 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 41 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) getLocation();
+        if (requestCode == 41) {
+            boolean granted = false;
+            for (int result : grantResults) if (result == PackageManager.PERMISSION_GRANTED) granted = true;
+            if (granted) getLocation();
+            else Toast.makeText(this, "Location permission is needed to compare local availability.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private EditText field(LinearLayout root, String hint, String value) {
