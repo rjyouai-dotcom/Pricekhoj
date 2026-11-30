@@ -25,6 +25,10 @@ public class ProductWatcherService extends AccessibilityService {
         "com.grofers.customerapp", "com.application.zomato", "in.swiggy.android",
         "com.jio.jiomart", "com.flipkart.android", "com.bigbasket.mobileapp"
     ));
+    private static final String[] SENSITIVE_TERMS = {
+        "payment", "pay now", "upi", "otp", "password", "credit card",
+        "debit card", "cvv", "bank account", "phone number", "address"
+    };
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private WindowManager windowManager;
     private TextView popup;
@@ -47,8 +51,14 @@ public class ProductWatcherService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return;
         StringBuilder text = new StringBuilder();
-        collectText(root, text, 0);
-        String candidate = chooseProductText(text.toString());
+        collectProductText(root, text, 0);
+        String visibleText = text.toString();
+        String lowerScreen = visibleText.toLowerCase();
+        for (String term : SENSITIVE_TERMS) {
+            if (lowerScreen.contains(term)) return;
+        }
+
+        String candidate = chooseProductText(visibleText);
         if (candidate.length() < 4 || candidate.equalsIgnoreCase(lastQuery)) return;
         long now = System.currentTimeMillis();
         if (now - lastRequest < 12000) return;
@@ -57,13 +67,15 @@ public class ProductWatcherService extends AccessibilityService {
         compare(candidate);
     }
 
-    private void collectText(AccessibilityNodeInfo node, StringBuilder out, int depth) {
-        if (node == null || depth > 18 || out.length() > 7000) return;
+    // Read only visible, non-editable text. Never read password or user-input fields.
+    private void collectProductText(AccessibilityNodeInfo node, StringBuilder out, int depth) {
+        if (node == null || depth > 18 || out.length() > 4000) return;
+        if (!node.isVisibleToUser() || node.isPassword() || node.isEditable()) return;
         CharSequence t = node.getText();
         if (t != null && t.length() > 1) out.append(t).append("\n");
-        CharSequence d = node.getContentDescription();
-        if (d != null && d.length() > 1) out.append(d).append("\n");
-        for (int i = 0; i < node.getChildCount(); i++) collectText(node.getChild(i), out, depth + 1);
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectProductText(node.getChild(i), out, depth + 1);
+        }
     }
 
     private String chooseProductText(String raw) {
@@ -72,7 +84,7 @@ public class ProductWatcherService extends AccessibilityService {
             String s = line.trim().replaceAll("\\s+", " ");
             String lower = s.toLowerCase();
             if (s.length() < 5 || s.length() > 90) continue;
-            if (lower.matches(".*(₹|rs\\.?|add|cart|checkout|deliver|mins?|minutes|offers?|search|home|account|quantity|total|rating|reviews?).*")) continue;
+            if (lower.matches(".*(₹|rs\\.?|add|cart|checkout|deliver|mins?|minutes|offers?|search|home|account|quantity|total|rating|reviews?|sort|filter|category|login|sign in).*")) continue;
             if (lower.matches(".*\\d+\\s*(g|kg|ml|l|pack|pcs|piece).*") || s.split(" ").length >= 2) return s;
         }
         return "";
@@ -80,12 +92,12 @@ public class ProductWatcherService extends AccessibilityService {
 
     private void compare(String query) {
         android.content.SharedPreferences p = getSharedPreferences("pricekhoj", MODE_PRIVATE);
-        String base = p.getString("server", "");
+        String base = p.getString("server", "https://pricekhoj.onrender.com");
         String lat = p.getString("lat", "");
         String lon = p.getString("lon", "");
         String pin = p.getString("pincode", "");
         if (base.isEmpty() || lat.isEmpty() || lon.isEmpty()) {
-            showPopup("PriceKhoj: Set server URL and GPS coordinates in the app first.");
+            showPopup("PriceKhoj: Open the app and save your location first.");
             return;
         }
         worker.execute(() -> {
@@ -101,7 +113,10 @@ public class ProductWatcherService extends AccessibilityService {
                     String apiName = available.getJSONObject(i).optString("apiName", "");
                     if (!apiName.isEmpty()) platforms.put(apiName);
                 }
-                if (platforms.length() == 0) { showPopup("PriceKhoj: No supported platforms available at this location."); return; }
+                if (platforms.length() == 0) {
+                    showPopup("PriceKhoj: No supported platforms available at this location.");
+                    return;
+                }
 
                 JSONObject searchBody = new JSONObject();
                 searchBody.put("q", query);
@@ -143,11 +158,16 @@ public class ProductWatcherService extends AccessibilityService {
         }
         int code = c.getResponseCode();
         java.io.InputStream stream = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+        if (stream == null) {
+            c.disconnect();
+            throw new Exception("Empty server response");
+        }
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         byte[] chunk = new byte[4096];
         int n;
         while ((n = stream.read(chunk)) != -1) buffer.write(chunk, 0, n);
         byte[] bytes = buffer.toByteArray();
+        stream.close();
         c.disconnect();
         if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
         return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
